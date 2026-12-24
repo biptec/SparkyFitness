@@ -47,7 +47,7 @@ describe('restoreInProgress', () => {
     probeConnect.mockReset().mockResolvedValue(undefined);
     probeEnd.mockReset().mockResolvedValue(undefined);
     probeQuery.mockImplementation(async (sql: string) => ({
-      rows: sql.includes('pg_try_advisory_xact_lock')
+      rows: sql.includes('pg_try_advisory_xact_lock_shared')
         ? [{ acquired: true }]
         : [],
     }));
@@ -57,7 +57,7 @@ describe('restoreInProgress', () => {
   it('reports the lock when the maintenance probe cannot acquire it', async () => {
     query.mockResolvedValueOnce({ rows: [{ database_id: '1' }] });
     probeQuery.mockImplementation(async (sql: string) => ({
-      rows: sql.includes('pg_try_advisory_xact_lock')
+      rows: sql.includes('pg_try_advisory_xact_lock_shared')
         ? [{ acquired: false }]
         : [],
     }));
@@ -71,12 +71,29 @@ describe('restoreInProgress', () => {
     query.mockResolvedValueOnce({ rows: [{ database_id: '1' }] });
     expect(await restoreInProgress()).toBe(false);
     expect(probeQuery).toHaveBeenCalledWith(
-      expect.stringContaining('pg_try_advisory_xact_lock'),
+      expect.stringContaining('pg_try_advisory_xact_lock_shared'),
       expect.arrayContaining([
         expect.stringContaining('sparkyfitness-restore:'),
       ])
     );
     expect(probeQuery).toHaveBeenCalledWith('ROLLBACK');
+  });
+
+  it('allows concurrent readers to probe without reporting each other as restores', async () => {
+    query.mockResolvedValue({ rows: [{ database_id: '1' }] });
+    const results = await Promise.all([
+      restoreInProgress(),
+      restoreInProgress(),
+    ]);
+    expect(results).toEqual([false, false]);
+    const statements = probeQuery.mock.calls.map(([sql]) => sql);
+    expect(
+      statements.filter((sql) =>
+        sql.includes('pg_try_advisory_xact_lock_shared(')
+      )
+    ).toHaveLength(2);
+    expect(statements.filter((sql) => sql === 'ROLLBACK')).toHaveLength(2);
+    expect(probeEnd).toHaveBeenCalledTimes(2);
   });
 
   it('fails closed when maintenance connection fails', async () => {
@@ -90,7 +107,7 @@ describe('restoreInProgress', () => {
   it('rolls back and fails closed if the maintenance lock query fails', async () => {
     query.mockResolvedValueOnce({ rows: [{ database_id: '1' }] });
     probeQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('pg_try_advisory_xact_lock')) {
+      if (sql.includes('pg_try_advisory_xact_lock_shared')) {
         throw withCode('maintenance query failed', '42501');
       }
       return { rows: [] };
@@ -142,7 +159,7 @@ describe('restoredSinceAdmitted', () => {
     probeConnect.mockReset().mockResolvedValue(undefined);
     probeEnd.mockReset().mockResolvedValue(undefined);
     probeQuery.mockImplementation(async (sql: string) => ({
-      rows: sql.includes('pg_try_advisory_xact_lock')
+      rows: sql.includes('pg_try_advisory_xact_lock_shared')
         ? [{ acquired: true }]
         : [],
     }));
