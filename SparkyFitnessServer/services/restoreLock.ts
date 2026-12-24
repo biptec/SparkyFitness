@@ -88,11 +88,8 @@ let cached: {
 } | null = null;
 
 /**
- * Whether any instance holds the restore lock. The lock lives in the
- * maintenance database, but pg_locks lists every database's locks, so this
- * reads it through the live database's pool, or through `connection` when the
- * caller already holds one. A lock is freed with the session that holds it,
- * so a dead restore never leaves anything paused.
+ * Check the live database identity and probe the restore lock in postgres.
+ * Multiple readers may probe at once. Only an exclusive restore blocks them.
  */
 export async function restoreInProgress(
   connection?: Pick<pg.ClientBase, 'query'>
@@ -110,7 +107,7 @@ export async function restoreInProgress(
     const databaseId = rows[0]?.database_id ?? null;
 
     // Restore owns a session-level advisory lock in maintenance DB postgres.
-    // Probe the same key with a conflicting transaction-level try-lock there.
+    // Shared transaction probes coexist and conflict with that exclusive lock.
     // A successful try-lock is released by ROLLBACK; no privileged catalog
     // access and no persistent changes are needed.
     probingMaintenance = true;
@@ -119,7 +116,7 @@ export async function restoreInProgress(
     try {
       await probe.query('BEGIN');
       const result = await probe.query<{ acquired: boolean }>(
-        'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired',
+        'SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0)) AS acquired',
         [restoreLockKey(process.env.SPARKY_FITNESS_DB_NAME!)]
       );
       active = result.rows[0]?.acquired !== true;
